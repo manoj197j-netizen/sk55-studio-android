@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.SK55Studio" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
