@@ -30,6 +30,7 @@ fun StudioScreen(
     onSaveCustomFace: (WatchFace) -> Unit,
     onPushFace: (WatchFace) -> Unit
 ) {
+    val isHdSeed = initialFace?.hdKey != null && initialFace.bgDrawableRes != null
     var name by remember(initialFace) { mutableStateOf(initialFace?.let { "${it.name} Mod" } ?: "My Custom SK55") }
     var cfg by remember(initialFace) {
         mutableStateOf(
@@ -39,6 +40,12 @@ fun StudioScreen(
                 isLight = initialFace?.isLight == true,
                 accentColorHex = initialFace?.accentColorHex ?: 0xFF38BDF8.toInt(),
                 handStyle = initialFace?.handStyle ?: HandStyle.TITANIUM,
+                // Keep exact Gallery HD dial intact when editing!
+                useEdges = !isHdSeed,
+                hdKey = initialFace?.hdKey,
+                bgDrawableRes = initialFace?.bgDrawableRes,
+                overrideFontKey = null,
+                overrideHandStyle = null,
                 timePart = PartStyle(
                     fontKey = initialFace?.fontKey ?: "orbitron_700",
                     colorHex = if (initialFace?.isLight == true) 0xFF0F172A.toInt() else 0xFFF8FAFC.toInt(),
@@ -54,16 +61,21 @@ fun StudioScreen(
         }
     }
 
-    val previewFace = remember(name, cfg) {
+    val previewFace = remember(initialFace, name, cfg) {
+        // When editing a non-HD procedural dial (like Express Loop 60 / Ivory Heritage / Cottage Horizon)
+        // keep its exact renderer unless the user replaces the background or switches layout!
+        val keepBuiltin = initialFace != null && initialFace.hdKey == null && initialFace.customConfig == null && cfg.photoUriString == null
         WatchFace(
             id = "studio-preview",
             name = name.ifBlank { "Custom SK55" },
-            category = "Custom",
-            description = "Custom 4-edge & ${Catalog.fontByKey(cfg.timePart.fontKey).label} dial",
+            category = initialFace?.category ?: "Custom",
+            description = if (cfg.hdKey != null) "Edited ${initialFace?.name ?: "HD"} dial" else "Custom ${Catalog.fontByKey(cfg.timePart.fontKey).label} dial",
             tags = listOf("CUSTOM", "3D"),
-            renderer = BuiltinRenderer.CUSTOM,
+            renderer = if (keepBuiltin) initialFace!!.renderer else BuiltinRenderer.CUSTOM,
+            bgDrawableRes = cfg.bgDrawableRes ?: initialFace?.bgDrawableRes,
+            hdKey = cfg.hdKey,
             isLight = cfg.isLight,
-            customConfig = cfg
+            customConfig = if (keepBuiltin) null else cfg
         )
     }
 
@@ -89,7 +101,7 @@ fun StudioScreen(
                         face = previewFace,
                         liveState = liveState,
                         tickSeconds = tickSeconds,
-                        size = 200.dp,
+                        size = 210.dp,
                         renderPx = 360
                     )
                     OutlinedTextField(
@@ -105,7 +117,7 @@ fun StudioScreen(
                         }
                         if (cfg.photoUriString != null) {
                             OutlinedButton(onClick = { cfg = cfg.copy(photoUriString = null) }, shape = RoundedCornerShape(12.dp)) {
-                                Text("Clear", fontSize = 12.sp)
+                                Text("Clear BG", fontSize = 12.sp)
                             }
                         }
                     }
@@ -135,54 +147,75 @@ fun StudioScreen(
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Typography (34 Local Fonts)", fontWeight = FontWeight.Bold)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Typography (34 Local Fonts)", fontWeight = FontWeight.Bold)
+                        if (cfg.overrideFontKey != null) {
+                            TextButton(onClick = { cfg = cfg.copy(overrideFontKey = null) }) {
+                                Text("Reset Default", fontSize = 11.sp)
+                            }
+                        }
+                    }
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Catalog.FONTS.forEach { f ->
+                            val curKey = if (cfg.hdKey != null) (cfg.overrideFontKey ?: cfg.timePart.fontKey) else cfg.timePart.fontKey
                             FilterChip(
-                                selected = cfg.timePart.fontKey == f.key,
-                                onClick = { cfg = cfg.copy(timePart = cfg.timePart.copy(fontKey = f.key)) },
+                                selected = curKey == f.key,
+                                onClick = {
+                                    cfg = cfg.copy(
+                                        overrideFontKey = f.key,
+                                        timePart = cfg.timePart.copy(fontKey = f.key)
+                                    )
+                                },
                                 label = { Text(f.label, fontSize = 11.sp) }
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FilterChip(
-                            selected = cfg.timePart.bold,
-                            onClick = { cfg = cfg.copy(timePart = cfg.timePart.copy(bold = !cfg.timePart.bold)) },
-                            label = { Text("B", fontWeight = FontWeight.Bold) }
-                        )
-                        FilterChip(
-                            selected = cfg.timePart.italic,
-                            onClick = { cfg = cfg.copy(timePart = cfg.timePart.copy(italic = !cfg.timePart.italic)) },
-                            label = { Text("I", fontStyle = FontStyle.Italic) }
-                        )
-                        Text("Size ${cfg.timePart.sizeSp}px", fontSize = 12.sp)
-                    }
-                    val maxSz = if (cfg.layout == DialLayout.HYBRID) 46f else 64f
-                    Slider(
-                        value = cfg.timePart.sizeSp.toFloat().coerceIn(18f, maxSz),
-                        onValueChange = { cfg = cfg.copy(timePart = cfg.timePart.copy(sizeSp = it.toInt())) },
-                        valueRange = 18f..maxSz
-                    )
-                    Text("Background Swatches", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    ColorSwatchRow(
-                        selectedColorHex = cfg.bgColorHex,
-                        colors = Catalog.BG_SWATCHES,
-                        onPick = { hex ->
-                            val light = Catalog.isLightColor(hex)
-                            cfg = cfg.copy(
-                                bgColorHex = hex,
-                                isLight = light,
-                                timePart = cfg.timePart.copy(colorHex = if (light) 0xFF0F172A.toInt() else 0xFFF8FAFC.toInt()),
-                                datePart = cfg.datePart.copy(colorHex = if (light) 0xFF0369A1.toInt() else 0xFF38BDF8.toInt())
+                    if (cfg.hdKey == null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FilterChip(
+                                selected = cfg.timePart.bold,
+                                onClick = { cfg = cfg.copy(timePart = cfg.timePart.copy(bold = !cfg.timePart.bold)) },
+                                label = { Text("B", fontWeight = FontWeight.Bold) }
                             )
+                            FilterChip(
+                                selected = cfg.timePart.italic,
+                                onClick = { cfg = cfg.copy(timePart = cfg.timePart.copy(italic = !cfg.timePart.italic)) },
+                                label = { Text("I", fontStyle = FontStyle.Italic) }
+                            )
+                            Text("Size ${cfg.timePart.sizeSp}px", fontSize = 12.sp)
                         }
-                    )
+                        val maxSz = if (cfg.layout == DialLayout.HYBRID) 46f else 64f
+                        Slider(
+                            value = cfg.timePart.sizeSp.toFloat().coerceIn(18f, maxSz),
+                            onValueChange = { cfg = cfg.copy(timePart = cfg.timePart.copy(sizeSp = it.toInt())) },
+                            valueRange = 18f..maxSz
+                        )
+                        Text("Background Swatches", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        ColorSwatchRow(
+                            selectedColorHex = cfg.bgColorHex,
+                            colors = Catalog.BG_SWATCHES,
+                            onPick = { hex ->
+                                val light = Catalog.isLightColor(hex)
+                                cfg = cfg.copy(
+                                    bgColorHex = hex,
+                                    isLight = light,
+                                    timePart = cfg.timePart.copy(colorHex = if (light) 0xFF0F172A.toInt() else 0xFFF8FAFC.toInt()),
+                                    datePart = cfg.datePart.copy(colorHex = if (light) 0xFF0369A1.toInt() else 0xFF38BDF8.toInt())
+                                )
+                            }
+                        )
+                    } else {
+                        Text(
+                            "Editing HD face directly — your font, hand, and 4-edge choices apply on top of the exact Gallery dial.",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
 
-        // Layout, Hands & 4-Edge Complications
+        // Hands & 4-Edge Complications
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -192,15 +225,22 @@ fun StudioScreen(
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Layout, Hands & 4-Edge Slots", fontWeight = FontWeight.Bold)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DialLayout.values().forEach { l ->
-                            FilterChip(selected = cfg.layout == l, onClick = { cfg = cfg.copy(layout = l) }, label = { Text(l.label.substringBefore(" "), fontSize = 11.sp) })
+                    Text("Hands & 4-Edge Slots", fontWeight = FontWeight.Bold)
+                    if (cfg.hdKey == null) {
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DialLayout.values().forEach { l ->
+                                FilterChip(selected = cfg.layout == l, onClick = { cfg = cfg.copy(layout = l) }, label = { Text(l.label.substringBefore(" "), fontSize = 11.sp) })
+                            }
                         }
                     }
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         HandStyle.values().forEach { h ->
-                            FilterChip(selected = cfg.handStyle == h, onClick = { cfg = cfg.copy(handStyle = h) }, label = { Text(h.label, fontSize = 11.sp) })
+                            val curHand = cfg.overrideHandStyle ?: cfg.handStyle
+                            FilterChip(
+                                selected = curHand == h,
+                                onClick = { cfg = cfg.copy(handStyle = h, overrideHandStyle = h) },
+                                label = { Text(h.label, fontSize = 11.sp) }
+                            )
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

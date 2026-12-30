@@ -148,9 +148,10 @@ fun Sk55SettingsScreen(
             }
         }
 
-        // Live BLE Debug Console (great for v0.1 testing on real SK55!)
+        // Live BLE Debug Console (great for live SK55 testing!)
         if (BuildConfig.SHOW_BLE_DEBUG) {
             item {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
                 CardBox {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("BLE Debug Console", fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -163,8 +164,12 @@ fun Sk55SettingsScreen(
                         OutlinedButton(onClick = onDisconnectBle, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(6.dp)) {
                             Text("Disconnect", fontSize = 11.5.sp)
                         }
-                        OutlinedButton(onClick = onDemoSim, shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                            Text("Sim", fontSize = 11.5.sp)
+                        OutlinedButton(onClick = {
+                            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("SK55 BLE Log", bleLogs.joinToString("\n")))
+                            android.widget.Toast.makeText(ctx, "BLE log copied!", android.widget.Toast.LENGTH_SHORT).show()
+                        }, shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                            Text("Copy", fontSize = 11.5.sp)
                         }
                         OutlinedButton(onClick = onClearLogs, shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                             Text("Clear", fontSize = 11.5.sp)
@@ -173,30 +178,13 @@ fun Sk55SettingsScreen(
                     Surface(
                         color = Color(0xFF090D14),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 210.dp)
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp)
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            bleLogs.takeLast(14).forEach { line ->
+                            bleLogs.takeLast(18).forEach { line ->
                                 Text(line, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFF86EFAC), lineHeight = 13.sp)
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // Samsung vs Huawei vs SK55 Design Studio
-        item {
-            CardBox {
-                Text("Samsung vs. Huawei vs. SK55 Design Studio", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Catalog.COMPARISON_ROWS.forEach { (feat, other, sk55) ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(feat, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Others: $other", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("SK55: $sk55", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
                     }
                 }
             }

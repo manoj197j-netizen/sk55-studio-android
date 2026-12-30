@@ -133,7 +133,11 @@ data class CustomDialConfig(
     val batPart: PartStyle = PartStyle("orbitron_700", bold = true, italic = false, 0xFF22C55E.toInt(), 12),
     val sunPart: PartStyle = PartStyle("rajdhani_700", bold = true, italic = false, 0xFFF59E0B.toInt(), 11),
     val photoUriString: String? = null,
-    val dimAlpha: Float = 0.28f
+    val dimAlpha: Float = 0.28f,
+    val hdKey: String? = null,
+    @DrawableRes val bgDrawableRes: Int? = null,
+    val overrideFontKey: String? = null,
+    val overrideHandStyle: HandStyle? = null
 )
 
 enum class BuiltinRenderer {
@@ -158,6 +162,7 @@ data class WatchFace(
     val tags: List<String>,
     val renderer: BuiltinRenderer,
     @DrawableRes val bgDrawableRes: Int? = null,
+    val hdKey: String? = null,
     val accentColorHex: Int = 0xFF38BDF8.toInt(),
     val fontKey: String = "orbitron_700",
     val handStyle: HandStyle = HandStyle.TITANIUM,

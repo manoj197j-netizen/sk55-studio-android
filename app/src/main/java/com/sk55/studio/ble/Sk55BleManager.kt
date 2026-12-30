@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 
 enum class BleConnectionState { DISCONNECTED, SCANNING, CONNECTING, CONNECTED, DEMO_SIMULATION }
 
@@ -32,8 +33,10 @@ data class UploadProgress(
  * - Service 0xAE00 (JieLi RCSP unencrypted watch-face upload)
  * - Service 6e40ab01-b5a3-f393-e0a9-e50e24dcca9e (Custom NUS sync)
  *
- * Includes a safe Demo/Debug simulation mode when no physical SK55 is in range
- * so every UI workflow and wotaXXXX compiler output can be tested on any phone.
+ * Uses strict ACK-gated RCSP sequencing verified byte-for-byte against the real
+ * SK55 btsnoop_hci.log capture (TX 0x1A -> RX 0x1A -> TX 0x21 -> RX 0x21 [~335ms]
+ * -> TX 0x27 -> RX 0x27 -> TX 0x1B -> RX 0x1B -> 0x1D/0x01 pull loop -> 0x20 -> 0x1C
+ * -> 0x0C -> TX 0x1A activate).
  */
 class Sk55BleManager(private val context: Context) {
     companion object {
@@ -60,11 +63,15 @@ class Sk55BleManager(private val context: Context) {
     private var rcspRxChar: BluetoothGattCharacteristic? = null
     private var nusTxChar: BluetoothGattCharacteristic? = null
     private var nusRxChar: BluetoothGattCharacteristic? = null
+    private var negotiatedMtu: Int = 203 // 200B payload default until MTU negotiated
 
     private val rcspParser = RcspProtocol.FrameParser()
+    private val pendingAcks = ConcurrentHashMap<Int, CompletableDeferred<RcspFrame>>()
     private var activeUploadPkg: WotaPackage? = null
     private var uploadSeq = 1
+    private var totalPullBytes = 0
     private var uploadDoneSignal: CompletableDeferred<Boolean>? = null
+    private var writeReadySignal: CompletableDeferred<Boolean>? = null
 
     private val _connectionState = MutableStateFlow(BleConnectionState.DEMO_SIMULATION)
     val connectionState: StateFlow<BleConnectionState> = _connectionState.asStateFlow()
@@ -88,7 +95,7 @@ class Sk55BleManager(private val context: Context) {
     fun log(msg: String) {
         val line = stamp(msg)
         synchronized(_debugLogs) {
-            _debugLogs.value = (_debugLogs.value + line).takeLast(120)
+            _debugLogs.value = (_debugLogs.value + line).takeLast(160)
         }
     }
 
@@ -97,6 +104,8 @@ class Sk55BleManager(private val context: Context) {
             _debugLogs.value = listOf(stamp("Debug log cleared"))
         }
     }
+
+    fun logsAsText(): String = _debugLogs.value.joinToString("\n")
 
     fun dismissUploadDialog() {
         _uploadProgress.value = UploadProgress()
@@ -152,6 +161,7 @@ class Sk55BleManager(private val context: Context) {
         } catch (_: Exception) {}
         gatt = null
         rcspTxChar = null; rcspRxChar = null; nusTxChar = null; nusRxChar = null
+        pendingAcks.clear()
         _connectionState.value = BleConnectionState.DISCONNECTED
         _connectedDeviceLabel.value = "Disconnected"
         log("Disconnected from SK55")
@@ -198,24 +208,24 @@ class Sk55BleManager(private val context: Context) {
                 title = "Uploading $faceName",
                 fileName = pkg.fileName,
                 stage = if (isLive) "Reserving flash slot…" else "Simulating RCSP 0xAE00…",
-                percent = 0.08f,
+                percent = 0.05f,
                 logLine = "wota${pkg.dialHexId} · ${pkg.bytes.size / 1024} KB · CRC-16/XMODEM 0x%04X".format(pkg.fileCrcXmodem)
             )
 
             if (!isLive) {
-                // Realistic step-by-step protocol simulation for debugging without hardware
                 val stages = listOf(
-                    0.15f to "TX 0x1A reserve ${pkg.fileName}",
-                    0.26f to "TX 0x21 prepare flash + TX 0x27 partition",
-                    0.35f to "TX 0x1B start (${pkg.bytes.size}B, CRC 0x%04X)".format(pkg.fileCrcXmodem),
-                    0.55f to "RX 0x1D → TX 0x01 (4 KB blocks, 25%)",
-                    0.72f to "RX 0x1D → TX 0x01 (4 KB blocks, 60%)",
-                    0.88f to "RX 0x1D → TX 0x01 (4 KB blocks, 100%)",
-                    0.95f to "RX/TX 0x20 rename → RX/TX 0x1C ACK",
+                    0.15f to "TX 0x1A reserve ${pkg.fileName} -> RX OK",
+                    0.26f to "TX 0x21 prepare flash -> RX OK",
+                    0.32f to "TX 0x27 select partition -> RX OK",
+                    0.38f to "TX 0x1B start (${pkg.bytes.size}B, CRC 0x%04X) -> RX OK".format(pkg.fileCrcXmodem),
+                    0.58f to "RX 0x1D -> TX 0x01 (4 KB blocks, 35%)",
+                    0.78f to "RX 0x1D -> TX 0x01 (4 KB blocks, 75%)",
+                    0.92f to "RX 0x1D -> TX 0x01 (header 0..511 last)",
+                    0.96f to "RX/TX 0x20 rename -> RX/TX 0x1C ACK",
                     1.00f to "TX 0x1A activate /WOTA${pkg.dialHexId.uppercase()}"
                 )
                 for ((pct, msg) in stages) {
-                    delay(260)
+                    delay(230)
                     log("[SIM] $msg")
                     _uploadProgress.value = _uploadProgress.value.copy(
                         stage = msg,
@@ -226,38 +236,70 @@ class Sk55BleManager(private val context: Context) {
                 _uploadProgress.value = _uploadProgress.value.copy(
                     done = true,
                     stage = "Watch face active (Simulated)",
-                    logLine = "Ready to test live once SK55 is paired & in range."
+                    logLine = "Ready to push live over 0xAE00 when SK55 is connected."
                 )
                 withContext(Dispatchers.Main) { onComplete() }
                 return@launch
             }
 
-            // Live BLE upload over 0xAE00 RCSP
+            // LIVE BLE upload over 0xAE00 RCSP — strict ACK-gated sequence matching btsnoop_hci.log!
             try {
+                pendingAcks.clear()
                 activeUploadPkg = pkg
+                totalPullBytes = 0
                 val doneDeferred = CompletableDeferred<Boolean>()
                 uploadDoneSignal = doneDeferred
 
                 val tx = rcspTxChar ?: throw IllegalStateException("RCSP TX characteristic missing")
-                sendRcsp(tx, RcspProtocol.buildReserveDial(nextSn(), pkg.bytes.size, pkg.dialHexId), "TX 0x1A reserve")
-                delay(120)
-                sendRcsp(tx, RcspProtocol.buildPrepareFlash(nextSn()), "TX 0x21 prepare")
-                delay(100)
-                sendRcsp(tx, RcspProtocol.buildSelectPartition(nextSn()), "TX 0x27 partition")
-                delay(100)
-                sendRcsp(tx, RcspProtocol.buildStartTransfer(nextSn(), pkg.bytes.size, pkg.fileCrcXmodem, pkg.dialHexId), "TX 0x1B start")
 
-                _uploadProgress.value = _uploadProgress.value.copy(
-                    stage = "Waiting for watch 0x1D pull requests…",
-                    percent = 0.2f
+                // Step 1: Reserve / delete slot (wait for RX 0x1A)
+                setStage("Step 1/5: Reserving ${pkg.fileName}…", 0.08f)
+                val ack1A = sendAndAwaitAck(tx, RcspProtocol.OP_FILE_CTRL, RcspProtocol.buildReserveDial(nextSn(), pkg.bytes.size, pkg.dialHexId), "TX 0x1A reserve", 5000L)
+                checkStatus(ack1A, "0x1A reserve")
+
+                // Step 2: Prepare flash (wait for RX 0x21 — watch takes ~335ms!)
+                setStage("Step 2/5: Preparing watch flash…", 0.12f)
+                val ack21 = sendAndAwaitAck(tx, RcspProtocol.OP_FLASH_PREP, RcspProtocol.buildPrepareFlash(nextSn()), "TX 0x21 prepare", 6000L)
+                checkStatus(ack21, "0x21 prepare")
+
+                // Step 3: Select storage partition (wait for RX 0x27)
+                setStage("Step 3/5: Selecting storage partition…", 0.16f)
+                val ack27 = sendAndAwaitAck(tx, RcspProtocol.OP_SELECT_PART, RcspProtocol.buildSelectPartition(nextSn()), "TX 0x27 partition", 5000L)
+                checkStatus(ack27, "0x27 partition")
+
+                // Step 4: Start file transfer (wait for RX 0x1B)
+                val tmpHex = "%08x".format(pkg.fileCrcXmodem xor (System.currentTimeMillis() and 0xFFFF).toInt())
+                setStage("Step 4/5: Starting transfer ($tmpHex.tmp)…", 0.20f)
+                val ack1B = sendAndAwaitAck(
+                    tx,
+                    RcspProtocol.OP_FILE_START,
+                    RcspProtocol.buildStartTransfer(nextSn(), pkg.bytes.size, pkg.fileCrcXmodem, tmpHex),
+                    "TX 0x1B start",
+                    6000L
                 )
+                checkStatus(ack1B, "0x1B start")
 
-                val ok = withTimeoutOrNull(60_000L) { doneDeferred.await() } ?: false
+                setStage("Streaming 4 KB blocks to SK55…", 0.22f)
+
+                // Step 5: Wait for RX 0x1D pulls -> TX 0x01 replies -> RX/TX 0x20 rename -> RX/TX 0x1C end
+                val ok = withTimeoutOrNull(90_000L) { doneDeferred.await() } ?: false
                 if (!ok) {
                     throw IllegalStateException("Upload timed out waiting for RX 0x1C completion")
                 }
-                sendRcsp(tx, RcspProtocol.buildActivateDial(nextSn(), pkg.dialHexId), "TX 0x1A activate")
-                delay(150)
+
+                // Exact RDFit post-transfer sequence: TX 0x0C storage sync + TX 0x1A activate
+                delay(40)
+                val listFrame = RcspProtocol.encodeFrame(
+                    RcspProtocol.FLAG_CMD_NEED_RESP,
+                    RcspProtocol.OP_LIST_STORAGE,
+                    byteArrayOf(nextSn().toByte(), 0x00, 0x0A, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00)
+                )
+                runCatching { sendAndAwaitAck(tx, RcspProtocol.OP_LIST_STORAGE, listFrame, "TX 0x0C list", 2500L) }
+                delay(40)
+                setStage("Activating /WOTA${pkg.dialHexId.uppercase()}…", 0.97f)
+                val ackAct = sendAndAwaitAck(tx, RcspProtocol.OP_FILE_CTRL, RcspProtocol.buildActivateDial(nextSn(), pkg.dialHexId), "TX 0x1A activate", 5000L)
+                checkStatus(ackAct, "0x1A activate")
+
                 _uploadProgress.value = _uploadProgress.value.copy(
                     done = true,
                     percent = 1f,
@@ -275,25 +317,70 @@ class Sk55BleManager(private val context: Context) {
             } finally {
                 activeUploadPkg = null
                 uploadDoneSignal = null
+                pendingAcks.clear()
             }
         }
     }
 
-    private fun nextSn(): Int = (uploadSeq++ and 0xFF)
+    private fun setStage(stage: String, pct: Float) {
+        _uploadProgress.value = _uploadProgress.value.copy(stage = stage, percent = pct, logLine = stage)
+    }
 
-    private suspend fun sendRcsp(ch: BluetoothGattCharacteristic, frame: ByteArray, label: String) {
-        log("$label (${frame.size}B): ${RcspProtocol.toHex(frame, 18)}")
-        for (chunk in RcspProtocol.splitForBle(frame)) {
-            writeBle(ch, chunk)
-            delay(14)
+    private fun checkStatus(frame: RcspFrame?, label: String) {
+        if (frame == null) {
+            throw IllegalStateException("No ACK from watch for $label")
+        }
+        val status = if (frame.payload.isNotEmpty()) frame.payload[0].toInt() and 0xFF else 0xFF
+        log("ACK $label: status=0x%02X len=${frame.payload.size} (${RcspProtocol.toHex(frame.payload, 12)})".format(status))
+        if (status != 0x00) {
+            throw IllegalStateException("Watch rejected $label (status=0x%02X)".format(status))
         }
     }
 
+    private suspend fun sendAndAwaitAck(
+        ch: BluetoothGattCharacteristic,
+        opcode: Int,
+        frame: ByteArray,
+        label: String,
+        timeoutMs: Long
+    ): RcspFrame? {
+        val deferred = CompletableDeferred<RcspFrame>()
+        pendingAcks[opcode] = deferred
+        sendRcsp(ch, frame, label)
+        val res = withTimeoutOrNull(timeoutMs) { deferred.await() }
+        pendingAcks.remove(opcode, deferred)
+        return res
+    }
+
+    private fun nextSn(): Int {
+        val v = uploadSeq and 0xFF
+        uploadSeq = (uploadSeq + 1) and 0xFF
+        return v
+    }
+
+    private suspend fun sendRcsp(ch: BluetoothGattCharacteristic, frame: ByteArray, label: String) {
+        log("$label (${frame.size}B): ${RcspProtocol.toHex(frame, 20)}")
+        val chunkSize = (negotiatedMtu - 3).coerceIn(20, 200)
+        for (chunk in RcspProtocol.splitForBle(frame, chunkSize)) {
+            writeBleWait(ch, chunk)
+        }
+    }
+
+    private suspend fun writeBleWait(ch: BluetoothGattCharacteristic, data: ByteArray) {
+        val ready = CompletableDeferred<Boolean>()
+        writeReadySignal = ready
+        val started = writeBle(ch, data)
+        if (started) {
+            withTimeoutOrNull(800L) { ready.await() }
+        }
+        delay(6)
+    }
+
     @SuppressLint("MissingPermission")
-    private fun writeBle(ch: BluetoothGattCharacteristic, data: ByteArray) {
-        val g = gatt ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            g.writeCharacteristic(ch, data, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+    private fun writeBle(ch: BluetoothGattCharacteristic, data: ByteArray): Boolean {
+        val g = gatt ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            g.writeCharacteristic(ch, data, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
             ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
@@ -305,33 +392,43 @@ class Sk55BleManager(private val context: Context) {
     }
 
     private fun handleRcspRx(frame: RcspFrame) {
+        // Resolve any pending command ACK immediately!
+        if (frame.flag == 0x00) {
+            val waiter = pendingAcks[frame.opcode]
+            if (waiter != null && !waiter.isCompleted) {
+                waiter.complete(frame)
+                return
+            }
+        }
+
         val pkg = activeUploadPkg
         val tx = rcspTxChar
         when (frame.opcode) {
             RcspProtocol.OP_FILE_PULL -> {
                 if (pkg == null || tx == null || frame.payload.size < 8) return
-                val rxSn = frame.payload[0].toInt() and 0xFF
                 val reqLen = ((frame.payload[2].toInt() and 0xFF) shl 8) or (frame.payload[3].toInt() and 0xFF)
                 val offset = ((frame.payload[4].toInt() and 0xFF) shl 24) or
                     ((frame.payload[5].toInt() and 0xFF) shl 16) or
                     ((frame.payload[6].toInt() and 0xFF) shl 8) or
                     (frame.payload[7].toInt() and 0xFF)
                 val end = minOf(pkg.bytes.size, offset + reqLen)
-                val pct = 0.2f + 0.72f * (end.toFloat() / maxOf(1, pkg.bytes.size))
+                totalPullBytes += (end - offset).coerceAtLeast(0)
+                val pct = (0.22f + 0.72f * (totalPullBytes.toFloat() / maxOf(1, pkg.bytes.size))).coerceIn(0.22f, 0.94f)
                 _uploadProgress.value = _uploadProgress.value.copy(
-                    stage = "Sending ${end / 1024}/${pkg.bytes.size / 1024} KB…",
-                    percent = pct.coerceIn(0.2f, 0.94f),
-                    logLine = "RX 0x1D offset=$offset len=$reqLen"
+                    stage = "Sending ${minOf(totalPullBytes, pkg.bytes.size) / 1024}/${pkg.bytes.size / 1024} KB…",
+                    percent = pct,
+                    logLine = "RX 0x1D off=$offset len=$reqLen"
                 )
                 scope.launch {
+                    val chunkSize = (negotiatedMtu - 3).coerceIn(20, 200)
                     var cursor = offset
                     var sub = 0
                     while (cursor < end) {
                         val sz = minOf(512, end - cursor)
-                        val chunkFrame = RcspProtocol.buildDataChunk(rxSn, sub++, pkg.bytes, cursor, sz)
-                        for (pkt in RcspProtocol.splitForBle(chunkFrame)) {
-                            writeBle(tx, pkt)
-                            delay(8)
+                        // Exact capture match: TX 0x01 uses phone's own incrementing sn!
+                        val chunkFrame = RcspProtocol.buildDataChunk(nextSn(), sub++, pkg.bytes, cursor, sz)
+                        for (pkt in RcspProtocol.splitForBle(chunkFrame, chunkSize)) {
+                            writeBleWait(tx, pkt)
                         }
                         cursor += sz
                     }
@@ -355,8 +452,10 @@ class Sk55BleManager(private val context: Context) {
                 }
             }
             else -> {
-                log("RX op=0x%02X fl=0x%02X len=${frame.payload.size}: ${RcspProtocol.toHex(frame.payload, 14)}"
-                    .format(frame.opcode, frame.flag))
+                log(
+                    "RX op=0x%02X fl=0x%02X len=${frame.payload.size}: ${RcspProtocol.toHex(frame.payload, 14)}"
+                        .format(frame.opcode, frame.flag)
+                )
             }
         }
     }
@@ -381,14 +480,24 @@ class Sk55BleManager(private val context: Context) {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                log("GATT connected (status=$status) — discovering services…")
-                g.requestMtu(247)
-                g.discoverServices()
+                log("GATT connected (status=$status) — requesting MTU 517…")
+                g.requestMtu(517)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 log("GATT disconnected (status=$status)")
                 _connectionState.value = BleConnectionState.DISCONNECTED
                 _connectedDeviceLabel.value = "Disconnected"
             }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            negotiatedMtu = if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) mtu else 203
+            log("MTU negotiated: $negotiatedMtu (status=$status) — discovering services…")
+            g.discoverServices()
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
+            writeReadySignal?.complete(status == BluetoothGatt.GATT_SUCCESS)
         }
 
         @SuppressLint("MissingPermission")
@@ -407,12 +516,18 @@ class Sk55BleManager(private val context: Context) {
             if (nusSvc != null) {
                 nusTxChar = nusSvc.getCharacteristic(UUID_NUS_TX)
                 nusRxChar = nusSvc.getCharacteristic(UUID_NUS_RX)
-                nusRxChar?.let { enableNotify(g, it) }
+                scope.launch {
+                    delay(250)
+                    nusRxChar?.let { enableNotify(g, it) }
+                }
                 log("Found NUS service: tx=${nusTxChar?.uuid} rx=${nusRxChar?.uuid}")
             }
             _connectionState.value = BleConnectionState.CONNECTED
             _connectedDeviceLabel.value = "SK55 · ${g.device.address}"
-            sendTimeSync()
+            scope.launch {
+                delay(400)
+                sendTimeSync()
+            }
         }
 
         @Deprecated("Deprecated in Java")
