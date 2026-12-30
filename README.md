@@ -1,4 +1,4 @@
-# SK55 Studio (Android · v0.1.0-debug)
+# SK55 Design Studio (Android · v0.1.3-debug)
 
 Standalone **Kotlin + Jetpack Compose** companion app for the **Kalobee SK55** (`360×360` round smartwatch), built by **Manoj Kumar Das** using **Antigravity**.
 

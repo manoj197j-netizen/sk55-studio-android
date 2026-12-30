@@ -58,17 +58,24 @@ class MainActivity : ComponentActivity() {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val stack = "[${thread.name}] ${android.util.Log.getStackTraceString(throwable)}"
             android.util.Log.e("SK55Crash", stack)
-            crashPrefs.edit().putString("last_crash", stack).commit()
+            crashPrefs.edit()
+                .putString("last_crash", stack)
+                .putInt("last_crash_ver", BuildConfig.VERSION_CODE)
+                .commit()
             prevHandler?.uncaughtException(thread, throwable)
         }
 
-        val savedCrash = crashPrefs.getString("last_crash", null)
+        val savedCrashVer = crashPrefs.getInt("last_crash_ver", 0)
+        val savedCrash = if (savedCrashVer == BuildConfig.VERSION_CODE) crashPrefs.getString("last_crash", null) else null
+        if (savedCrashVer < BuildConfig.VERSION_CODE && crashPrefs.contains("last_crash")) {
+            crashPrefs.edit().remove("last_crash").remove("last_crash_ver").apply()
+        }
         if (!savedCrash.isNullOrBlank()) {
             setContent {
                 var showReport by remember { mutableStateOf(true) }
                 if (showReport) {
                     CrashReportScreen(
-                        title = "SK55 Studio Crash Log",
+                        title = "SK55 Design Studio Crash Log",
                         trace = savedCrash,
                         onRetry = {
                             crashPrefs.edit().remove("last_crash").commit()
@@ -92,7 +99,7 @@ class MainActivity : ComponentActivity() {
             crashPrefs.edit().putString("last_crash", trace).commit()
             setContent {
                 CrashReportScreen(
-                    title = "SK55 Studio Startup Error",
+                    title = "SK55 Design Studio Startup Error",
                     trace = trace,
                     onRetry = {
                         crashPrefs.edit().remove("last_crash").commit()
@@ -294,7 +301,7 @@ fun Sk55StudioApp(prefs: StudioPrefs, ble: Sk55BleManager) {
                     },
                     title = {
                         Column {
-                            Text("SK55 Studio", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text("SK55 Design Studio", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text("v${BuildConfig.VERSION_NAME} · 360×360", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     },

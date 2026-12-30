@@ -73,7 +73,7 @@ class Sk55BleManager(private val context: Context) {
     val connectedDeviceLabel: StateFlow<String> = _connectedDeviceLabel.asStateFlow()
 
     private val _debugLogs = MutableStateFlow(
-        listOf(stamp("Init SK55 Studio BLE Engine · Target $TARGET_MAC · 0xAE00 RCSP + NUS"))
+        listOf(stamp("Init SK55 Design Studio BLE Engine · Target $TARGET_MAC · 0xAE00 RCSP + NUS"))
     )
     val debugLogs: StateFlow<List<String>> = _debugLogs.asStateFlow()
 

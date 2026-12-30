@@ -185,10 +185,10 @@ fun Sk55SettingsScreen(
             }
         }
 
-        // Samsung vs Huawei vs SK55 Studio
+        // Samsung vs Huawei vs SK55 Design Studio
         item {
             CardBox {
-                Text("Samsung vs. Huawei vs. SK55 Studio", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Samsung vs. Huawei vs. SK55 Design Studio", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Catalog.COMPARISON_ROWS.forEach { (feat, other, sk55) ->
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(feat, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -202,7 +202,7 @@ fun Sk55SettingsScreen(
             }
         }
 
-        // About SK55 Studio Card
+        // About SK55 Design Studio Card
         item {
             CardBox {
                 Row(
@@ -211,7 +211,7 @@ fun Sk55SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("About SK55 Studio", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("About SK55 Design Studio", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         Text("Built by Manoj Kumar Das using Antigravity", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Surface(shape = RoundedCornerShape(99.dp), color = MaterialTheme.colorScheme.surfaceVariant) {

@@ -126,7 +126,7 @@ fun FacesScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "Bat: ${liveState.battery}%  Steps: %,d".format(liveState.steps),
+                                "Bat: ${liveState.battery}%  Steps: ${java.text.NumberFormat.getIntegerInstance(Locale.US).format(liveState.steps)}",
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
