@@ -507,7 +507,7 @@ object WatchFaceRenderer {
         // Samsung-style 4-part edge complications (auto-deduped against dial battery widget!)
         val dedupedEdges = cfg.edges.deduped(excludeBattery = cfg.compType != BatteryCompType.NONE)
         if (cfg.useEdges) {
-            drawEdgeComplications(ctx, canvas, dedupedEdges, state, cfg.accentColorHex)
+            drawEdgeComplications(ctx, canvas, dedupedEdges, state)
         }
 
         // Date
@@ -579,7 +579,7 @@ object WatchFaceRenderer {
         }
     }
 
-    private fun drawEdgeComplications(ctx: Context, canvas: Canvas, edges: EdgeSlots, state: LiveWatchState, accent: Int) {
+    private fun drawEdgeComplications(ctx: Context, canvas: Canvas, edges: EdgeSlots, state: LiveWatchState) {
         val slots = listOf(
             Triple(edges.tl, 202f, 52f) to 0xFFFB7185.toInt(),
             Triple(edges.tr, 286f, 52f) to 0xFFF59E0B.toInt(),

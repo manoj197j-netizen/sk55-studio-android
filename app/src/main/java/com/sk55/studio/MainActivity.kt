@@ -50,10 +50,40 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = StudioPrefs(applicationContext)
-        val ble = Sk55BleManager(applicationContext)
-        setContent {
-            Sk55StudioApp(prefs = prefs, ble = ble)
+        val crashPrefs = getSharedPreferences("sk55_crash_log", MODE_PRIVATE)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            crashPrefs.edit().putString("last_crash", android.util.Log.getStackTraceString(throwable)).commit()
+            prevHandler?.uncaughtException(thread, throwable)
+        }
+        try {
+            val prefs = StudioPrefs(applicationContext)
+            val ble = Sk55BleManager(applicationContext)
+            val lastCrash = crashPrefs.getString("last_crash", null)
+            if (lastCrash != null) {
+                ble.log("Previous crash captured (open SK55 tab if needed): ${lastCrash.lineSequence().firstOrNull()}")
+                crashPrefs.edit().remove("last_crash").apply()
+            }
+            setContent {
+                Sk55StudioApp(prefs = prefs, ble = ble)
+            }
+        } catch (t: Throwable) {
+            val trace = android.util.Log.getStackTraceString(t)
+            setContent {
+                MaterialTheme {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("SK55 Studio Startup Error", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color(0xFFDC2626))
+                            Text(trace, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        }
+                    }
+                }
+            }
         }
     }
 }

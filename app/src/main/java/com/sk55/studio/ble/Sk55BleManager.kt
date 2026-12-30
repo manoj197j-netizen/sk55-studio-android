@@ -80,17 +80,22 @@ class Sk55BleManager(private val context: Context) {
     private val _uploadProgress = MutableStateFlow(UploadProgress())
     val uploadProgress: StateFlow<UploadProgress> = _uploadProgress.asStateFlow()
 
-    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
-
-    private fun stamp(msg: String): String = "[${timeFmt.format(Date())}] $msg"
+    private fun stamp(msg: String): String {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        return "[$ts] $msg"
+    }
 
     fun log(msg: String) {
-        val next = (_debugLogs.value + stamp(msg)).takeLast(120)
-        _debugLogs.value = next
+        val line = stamp(msg)
+        synchronized(_debugLogs) {
+            _debugLogs.value = (_debugLogs.value + line).takeLast(120)
+        }
     }
 
     fun clearLogs() {
-        _debugLogs.value = listOf(stamp("Debug log cleared"))
+        synchronized(_debugLogs) {
+            _debugLogs.value = listOf(stamp("Debug log cleared"))
+        }
     }
 
     fun dismissUploadDialog() {
@@ -160,8 +165,9 @@ class Sk55BleManager(private val context: Context) {
 
     fun sendTimeSync() {
         val pkt = RcspProtocol.buildNusTimeSync()
-        if (_connectionState.value == BleConnectionState.CONNECTED && nusTxChar != null) {
-            writeBle(nusTxChar!!, pkt)
+        val tx = nusTxChar
+        if (_connectionState.value == BleConnectionState.CONNECTED && tx != null) {
+            writeBle(tx, pkt)
             log("TX NUS Time Sync: ${RcspProtocol.toHex(pkt)}")
         } else {
             log("[SIM] TX NUS Time Sync: ${RcspProtocol.toHex(pkt)}")
@@ -170,8 +176,9 @@ class Sk55BleManager(private val context: Context) {
 
     fun sendFindWatch() {
         val pkt = RcspProtocol.buildNusFindWatch()
-        if (_connectionState.value == BleConnectionState.CONNECTED && nusTxChar != null) {
-            writeBle(nusTxChar!!, pkt)
+        val tx = nusTxChar
+        if (_connectionState.value == BleConnectionState.CONNECTED && tx != null) {
+            writeBle(tx, pkt)
             log("TX NUS Find My SK55: ${RcspProtocol.toHex(pkt)}")
         } else {
             log("[SIM] TX NUS Find My SK55: ${RcspProtocol.toHex(pkt)}")
@@ -231,7 +238,7 @@ class Sk55BleManager(private val context: Context) {
                 val doneDeferred = CompletableDeferred<Boolean>()
                 uploadDoneSignal = doneDeferred
 
-                val tx = rcspTxChar!!
+                val tx = rcspTxChar ?: throw IllegalStateException("RCSP TX characteristic missing")
                 sendRcsp(tx, RcspProtocol.buildReserveDial(nextSn(), pkg.bytes.size, pkg.dialHexId), "TX 0x1A reserve")
                 delay(120)
                 sendRcsp(tx, RcspProtocol.buildPrepareFlash(nextSn()), "TX 0x21 prepare")
