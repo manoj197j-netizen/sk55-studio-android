@@ -14,6 +14,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,33 +56,104 @@ class MainActivity : ComponentActivity() {
         val crashPrefs = getSharedPreferences("sk55_crash_log", MODE_PRIVATE)
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            crashPrefs.edit().putString("last_crash", android.util.Log.getStackTraceString(throwable)).commit()
+            val stack = "[${thread.name}] ${android.util.Log.getStackTraceString(throwable)}"
+            android.util.Log.e("SK55Crash", stack)
+            crashPrefs.edit().putString("last_crash", stack).commit()
             prevHandler?.uncaughtException(thread, throwable)
         }
+
+        val savedCrash = crashPrefs.getString("last_crash", null)
+        if (!savedCrash.isNullOrBlank()) {
+            setContent {
+                var showReport by remember { mutableStateOf(true) }
+                if (showReport) {
+                    CrashReportScreen(
+                        title = "SK55 Studio Crash Log",
+                        trace = savedCrash,
+                        onRetry = {
+                            crashPrefs.edit().remove("last_crash").commit()
+                            showReport = false
+                            recreate()
+                        }
+                    )
+                }
+            }
+            return
+        }
+
         try {
             val prefs = StudioPrefs(applicationContext)
             val ble = Sk55BleManager(applicationContext)
-            val lastCrash = crashPrefs.getString("last_crash", null)
-            if (lastCrash != null) {
-                ble.log("Previous crash captured (open SK55 tab if needed): ${lastCrash.lineSequence().firstOrNull()}")
-                crashPrefs.edit().remove("last_crash").apply()
-            }
             setContent {
                 Sk55StudioApp(prefs = prefs, ble = ble)
             }
         } catch (t: Throwable) {
             val trace = android.util.Log.getStackTraceString(t)
+            crashPrefs.edit().putString("last_crash", trace).commit()
             setContent {
-                MaterialTheme {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text("SK55 Studio Startup Error", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color(0xFFDC2626))
-                            Text(trace, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                CrashReportScreen(
+                    title = "SK55 Studio Startup Error",
+                    trace = trace,
+                    onRetry = {
+                        crashPrefs.edit().remove("last_crash").commit()
+                        recreate()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashReportScreen(title: String, trace: String, onRetry: () -> Unit) {
+    val ctx = LocalContext.current
+    MaterialTheme {
+        Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFFFFFFFF)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(title, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = Color(0xFFDC2626))
+                Text(
+                    "Please take a screenshot or tap Copy and share this error so we can fix it immediately.",
+                    fontSize = 12.5.sp,
+                    color = Color(0xFF334155)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("SK55 Crash", trace))
+                            Toast.makeText(ctx, "Crash log copied!", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Copy Log") }
+                    OutlinedButton(onClick = onRetry, modifier = Modifier.weight(1f)) {
+                        Text("Clear & Retry")
+                    }
+                }
+                Surface(
+                    color = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    val scroll = rememberScrollState()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                            .verticalScroll(scroll)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                trace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = Color(0xFFFCA5A5),
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            )
                         }
                     }
                 }

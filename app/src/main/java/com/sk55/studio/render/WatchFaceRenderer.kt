@@ -49,9 +49,14 @@ object WatchFaceRenderer {
         return if (style == Typeface.NORMAL) base else Typeface.create(base, style)
     }
 
-    private fun getBgBitmap(ctx: Context, resId: Int): Bitmap? = bitmapCache.getOrPut(resId) {
-        val raw = BitmapFactory.decodeResource(ctx.resources, resId) ?: return null
-        Bitmap.createScaledBitmap(raw, 360, 360, true)
+    private fun getBgBitmap(ctx: Context, resId: Int): Bitmap? {
+        bitmapCache[resId]?.let { return it }
+        return runCatching {
+            val raw = BitmapFactory.decodeResource(ctx.resources, resId) ?: return null
+            val scaled = Bitmap.createScaledBitmap(raw, 360, 360, true)
+            bitmapCache[resId] = scaled
+            scaled
+        }.getOrNull()
     }
 
     fun getUriBitmap(ctx: Context, uriStr: String): Bitmap? = uriCache[uriStr] ?: runCatching {

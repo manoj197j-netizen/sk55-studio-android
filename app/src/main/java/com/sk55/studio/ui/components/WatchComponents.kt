@@ -41,9 +41,11 @@ fun WatchDialView(
     overridePhoto: Bitmap? = null
 ) {
     val ctx = LocalContext.current
-    val bitmap by remember(face, liveState, tickSeconds, renderPx, overridePhoto) {
+    val result by remember(face, liveState, tickSeconds, renderPx, overridePhoto) {
         derivedStateOf {
-            WatchFaceRenderer.renderToBitmap(ctx, face, liveState, renderPx, Calendar.getInstance(), overridePhoto)
+            runCatching {
+                WatchFaceRenderer.renderToBitmap(ctx, face, liveState, renderPx, Calendar.getInstance(), overridePhoto)
+            }
         }
     }
     Box(
@@ -56,12 +58,21 @@ fun WatchDialView(
             .clip(CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = face.name,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
-        )
+        val bmp = result.getOrNull()
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = face.name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Text(
+                result.exceptionOrNull()?.javaClass?.simpleName ?: "Err",
+                color = Color(0xFFFCA5A5),
+                fontSize = 10.sp
+            )
+        }
     }
 }
 
